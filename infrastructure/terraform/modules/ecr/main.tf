@@ -32,7 +32,7 @@ resource "aws_ecr_lifecycle_policy" "service" {
       {
         rulePriority = 1
         description  = "Expire untagged images older than 7 days"
-        selection    = {
+        selection = {
           tagStatus   = "untagged"
           countType   = "sinceImagePushed"
           countUnit   = "days"
@@ -45,7 +45,7 @@ resource "aws_ecr_lifecycle_policy" "service" {
       {
         rulePriority = 2
         description  = "Keep only the most recent N tagged images to control ECR storage costs"
-        selection    = {
+        selection = {
           tagStatus   = "any"
           countType   = "imageCountMoreThan"
           countNumber = var.max_image_count

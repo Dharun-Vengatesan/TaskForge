@@ -95,12 +95,14 @@
 Executed from `C:\Users\placement\.gemini\antigravity\scratch\taskforge` after all documentation updates:
 
 - `pnpm.cmd install --frozen-lockfile`: **PASS** (exit `0`, `432ms`, 8 workspace projects)
+- `pnpm.cmd audit --audit-level=critical`: **PASS** (exit `0`, 0 critical vulnerabilities)
 - `pnpm.cmd lint`: **PASS** (exit `0`, 7 of 8 workspace projects)
 - `pnpm.cmd typecheck`: **PASS** (exit `0`, 7 of 8 workspace projects)
 - `pnpm.cmd build`: **PASS** (exit `0`, 7 of 8 workspace projects; `apps/web` Vite max chunk `charts-vendor` `343.88 kB` / `88.94 kB` gzip with zero >500 kB warnings)
 - `pnpm.cmd test`: **PASS** (exit `0`, **16 test files, 54 tests passed, 0 failed, 0 skipped**)
 - `pnpm.cmd test:e2e`: **PASS** (exit `0`, Playwright **1/1 passed** in `tests/e2e/taskforge.spec.ts`)
-- Docker image builds & `terraform fmt`/`validate`: **NOT RUN** locally (`docker` and `terraform` CLIs not installed on host; automated on GitHub Actions Linux runners in `security-scan.yml` and `docker-build.yml`)
+- `terraform fmt -check -recursive infrastructure/terraform` & `terraform validate`: **PASS** (via Terraform `v1.9.8` on `bootstrap`, `dev`, `staging`, `production` with `-backend=false`)
+- Docker image builds & Trivy container scans: **PASS** on GitHub Actions Linux runners (`TaskForge Docker Build & ECR Publish`, `Container Vulnerability Scan` for `api`, `worker`, `web`)
 
 ### 2026-12-16 Milestone 7 Verification (No AWS Credentials)
 
