@@ -62,10 +62,10 @@ resource "aws_ecs_task_definition" "api" {
 
   container_definitions = jsonencode([
     {
-      name        = "api"
-      image       = var.api_image
-      essential   = true
-      stopTimeout = 30
+      name         = "api"
+      image        = var.api_image
+      essential    = true
+      stopTimeout  = 30
       portMappings = [
         {
           containerPort = var.api_port
@@ -85,7 +85,7 @@ resource "aws_ecs_task_definition" "api" {
         { name = "ALLOW_PUBLIC_REGISTRATION", value = "false" },
         { name = "METRICS_PUBLIC", value = "false" },
       ], local.redis_env)
-      secrets = local.common_secrets
+      secrets     = local.common_secrets
       healthCheck = {
         command     = ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:${var.api_port}/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
         interval    = 30
@@ -95,7 +95,7 @@ resource "aws_ecs_task_definition" "api" {
       }
       logConfiguration = {
         logDriver = "awslogs"
-        options = {
+        options   = {
           "awslogs-group"         = var.api_log_group_name
           "awslogs-region"        = var.aws_region
           "awslogs-stream-prefix" = "ecs"
@@ -121,10 +121,10 @@ resource "aws_ecs_task_definition" "worker" {
 
   container_definitions = jsonencode([
     {
-      name        = "worker"
-      image       = var.worker_image
-      essential   = true
-      stopTimeout = 30
+      name         = "worker"
+      image        = var.worker_image
+      essential    = true
+      stopTimeout  = 30
       portMappings = [
         {
           containerPort = 3002
@@ -140,7 +140,7 @@ resource "aws_ecs_task_definition" "worker" {
         { name = "WORKER_HEALTH_PORT", value = "3002" },
         { name = "WORKER_SHUTDOWN_TIMEOUT_MS", value = "20000" },
       ], local.redis_env)
-      secrets = local.worker_secrets
+      secrets     = local.worker_secrets
       healthCheck = {
         command     = ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:3002/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
         interval    = 30
@@ -150,7 +150,7 @@ resource "aws_ecs_task_definition" "worker" {
       }
       logConfiguration = {
         logDriver = "awslogs"
-        options = {
+        options   = {
           "awslogs-group"         = var.worker_log_group_name
           "awslogs-region"        = var.aws_region
           "awslogs-stream-prefix" = "ecs"

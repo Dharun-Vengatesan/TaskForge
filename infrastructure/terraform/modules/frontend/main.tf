@@ -98,9 +98,9 @@ resource "aws_cloudfront_distribution" "frontend" {
 
 data "aws_iam_policy_document" "frontend_bucket_policy" {
   statement {
-    sid     = "AllowCloudFrontServicePrincipalReadOnly"
-    effect  = "Allow"
-    actions = ["s3:GetObject"]
+    sid       = "AllowCloudFrontServicePrincipalReadOnly"
+    effect    = "Allow"
+    actions   = ["s3:GetObject"]
     resources = [
       "${aws_s3_bucket.frontend.arn}/*",
     ]

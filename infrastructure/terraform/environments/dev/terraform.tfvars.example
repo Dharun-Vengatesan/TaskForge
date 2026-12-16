@@ -8,13 +8,13 @@ frontend_bucket_name = "taskforge-dev-web-replace-with-unique-id"
 # Cost-control defaults for initial portfolio dev experiments:
 # - NAT Gateway & ElastiCache Redis disabled (uses MongoDB queue driver)
 # - ALB disabled by default; set enable_alb = true and api/worker desired_count = 1 for live demo sessions
-enable_nat_gateway = false
-enable_alb         = false
-enable_redis       = false
-queue_driver       = "mongo"
-api_desired_count  = 0
+enable_nat_gateway   = false
+enable_alb           = false
+enable_redis         = false
+queue_driver         = "mongo"
+api_desired_count    = 0
 worker_desired_count = 0
-use_fargate_spot   = true
+use_fargate_spot     = true
 
 # Set false if another TaskForge environment already created the GitHub OIDC provider in this AWS account
 create_github_oidc_provider = true

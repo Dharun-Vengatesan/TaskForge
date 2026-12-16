@@ -20,7 +20,7 @@
   },
   "dependencies": {
     "@taskforge/shared": "workspace:*",
-    "mongoose": "^8.12.1"
+    "mongoose": "^9.13.6"
   },
   "devDependencies": {
     "@types/node": "^22.13.10",

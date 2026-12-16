@@ -86,11 +86,11 @@ module "observability" {
   alarm_email              = var.alarm_email
   monthly_budget_limit_usd = var.monthly_budget_limit_usd
   ecs_cluster_name         = "${local.name_prefix}-cluster"
-  api_service_name        = "${local.name_prefix}-api"
-  worker_service_name     = "${local.name_prefix}-worker"
-  alb_arn_suffix          = module.alb.alb_arn_suffix
-  target_group_arn_suffix = module.alb.target_group_arn_suffix
-  tags                    = local.common_tags
+  api_service_name         = "${local.name_prefix}-api"
+  worker_service_name      = "${local.name_prefix}-worker"
+  alb_arn_suffix           = module.alb.alb_arn_suffix
+  target_group_arn_suffix  = module.alb.target_group_arn_suffix
+  tags                     = local.common_tags
 }
 
 module "ecs" {

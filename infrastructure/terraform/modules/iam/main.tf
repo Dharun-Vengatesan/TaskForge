@@ -109,9 +109,9 @@ data "aws_iam_policy_document" "github_deploy_permissions" {
   }
 
   statement {
-    sid    = "EcrPushTaskForgeRepos"
-    effect = "Allow"
-    actions = [
+    sid       = "EcrPushTaskForgeRepos"
+    effect    = "Allow"
+    actions   = [
       "ecr:BatchCheckLayerAvailability",
       "ecr:CompleteLayerUpload",
       "ecr:DescribeImages",
@@ -125,9 +125,9 @@ data "aws_iam_policy_document" "github_deploy_permissions" {
   }
 
   statement {
-    sid    = "EcsDeployTaskForgeServices"
-    effect = "Allow"
-    actions = [
+    sid       = "EcsDeployTaskForgeServices"
+    effect    = "Allow"
+    actions   = [
       "ecs:DescribeServices",
       "ecs:DescribeTaskDefinition",
       "ecs:RegisterTaskDefinition",
@@ -142,9 +142,9 @@ data "aws_iam_policy_document" "github_deploy_permissions" {
   }
 
   statement {
-    sid     = "PassOnlyTaskForgeEcsRoles"
-    effect  = "Allow"
-    actions = ["iam:PassRole"]
+    sid       = "PassOnlyTaskForgeEcsRoles"
+    effect    = "Allow"
+    actions   = ["iam:PassRole"]
     resources = [
       aws_iam_role.ecs_execution.arn,
       aws_iam_role.ecs_api_task.arn,
@@ -153,9 +153,9 @@ data "aws_iam_policy_document" "github_deploy_permissions" {
   }
 
   statement {
-    sid    = "S3FrontendSync"
-    effect = "Allow"
-    actions = [
+    sid       = "S3FrontendSync"
+    effect    = "Allow"
+    actions   = [
       "s3:DeleteObject",
       "s3:GetObject",
       "s3:ListBucket",

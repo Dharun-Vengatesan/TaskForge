@@ -72,7 +72,7 @@ jobs:
           if [ "${{ env.PUSH_ENABLED }}" = "true" ]; then
             IMAGE_NAME="${ECR_REGISTRY}/${REPO_NAME}"
           else
-            IMAGE_NAME="taskforge-${matrix.service}"
+            IMAGE_NAME="taskforge-${{ matrix.service }}"
           fi
           TAGS="${IMAGE_NAME}:${{ github.sha }}"
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then

@@ -35,6 +35,9 @@ FROM node:22-alpine AS runtime
 ENV NODE_ENV=production
 WORKDIR /app
 
+RUN apk upgrade --no-cache \
+  && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack
+
 COPY --chown=node:node --from=prod-deps /app/node_modules ./node_modules
 COPY --chown=node:node --from=prod-deps /app/package.json ./package.json
 COPY --chown=node:node --from=prod-deps /app/pnpm-workspace.yaml ./pnpm-workspace.yaml
