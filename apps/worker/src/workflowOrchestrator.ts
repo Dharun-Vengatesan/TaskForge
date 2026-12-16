@@ -11,6 +11,8 @@ import {
   hasFailedUpstreamDependency,
 } from "@taskforge/shared";
 
+import type { OnJobQueuedCallback } from "./scheduler.js";
+
 /**
  * Advances all RUNNING WorkflowExecution instances by syncing linked job states,
  * propagating failures to downstream dependent steps, dispatching newly unblocked
@@ -19,7 +21,7 @@ import {
 export async function tickWorkflowExecutionsOnce(
   workerId: string,
   logger: Logger,
-  onJobQueued?: (job: { id: string; queue: string; priority: number; maxAttempts: number }) => Promise<void>,
+  onJobQueued?: OnJobQueuedCallback,
 ): Promise<number> {
   const now = new Date();
   let advancedCount = 0;
@@ -155,6 +157,9 @@ export async function tickWorkflowExecutionsOnce(
               queue: stepJob.queue,
               priority: stepJob.priority,
               maxAttempts: stepJob.maxAttempts,
+              backoffBaseMs: stepJob.backoffBaseMs,
+              delayMs: 0,
+              dispatchAttempt: stepJob.attemptCount,
             });
             stepJob.outboxStatus = "PUBLISHED";
             await stepJob.save();

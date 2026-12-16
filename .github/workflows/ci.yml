@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main, master]
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   verify:
     name: Build, Typecheck, Integration & E2E Tests
@@ -43,8 +47,10 @@ jobs:
       - name: Build packages
         run: pnpm build
 
-      - name: Typecheck workspace
-        run: pnpm typecheck
+      - name: Lint and typecheck workspace
+        run: |
+          pnpm lint
+          pnpm typecheck
 
       - name: Run unit, API, and MongoDB integration tests
         run: pnpm test

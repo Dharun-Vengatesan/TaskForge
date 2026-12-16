@@ -10,6 +10,7 @@ import {
   UserModel,
 } from "@taskforge/db";
 import { buildApp } from "../src/app.js";
+import { buildBullMqJobId } from "../src/queue/dispatcher.js";
 
 const TEST_URI =
   process.env["MONGODB_URI"] ?? "mongodb://127.0.0.1:27017/taskforge_security_test";
@@ -153,6 +154,81 @@ describe("Security, RBAC, API Keys, Rate Limiting, Tracing & Prometheus Metrics"
     expect(metricsRes.statusCode).toBe(200);
     expect(metricsRes.headers["content-type"]).toContain("text/plain");
     expect(metricsRes.text).toContain('taskforge_jobs_total{status="COMPLETED"} 1');
+    expect(metricsRes.text).toContain("taskforge_job_failure_rate");
+    expect(metricsRes.text).toContain("taskforge_job_retries_total");
+    expect(metricsRes.text).toContain("taskforge_workers_capacity_slots");
     expect(metricsRes.text).toContain("taskforge_http_requests_total");
+    expect(metricsRes.text).toContain("taskforge_http_requests_5xx_total");
+  });
+
+  it("gates closed public registration, /metrics when METRICS_PUBLIC=false, VIEWER mutations, and retry BullMQ IDs", async () => {
+    const config = loadApiConfig({
+      NODE_ENV: "test",
+      LOG_LEVEL: "silent",
+      MONGODB_URI: TEST_URI,
+      QUEUE_DRIVER: "mongo",
+      AUTH_REQUIRED: "true",
+      ALLOW_PUBLIC_REGISTRATION: "false",
+      METRICS_PUBLIC: "false",
+    });
+    const { app } = buildApp({ config });
+
+    // Bootstrap first admin allowed when DB is empty
+    const adminReg = await request(app).post("/api/v1/auth/register").send({
+      email: "bootstrap@taskforge.local",
+      name: "Bootstrap Admin",
+      password: "BootstrapPassword123!",
+      role: "ADMIN",
+    });
+    expect(adminReg.statusCode).toBe(201);
+    const adminToken = adminReg.body.token as string;
+
+    // Subsequent unauthenticated self-registration is blocked when ALLOW_PUBLIC_REGISTRATION=false
+    const closedReg = await request(app).post("/api/v1/auth/register").send({
+      email: "outsider@taskforge.local",
+      name: "Outsider",
+      password: "OutsiderPassword123!",
+      role: "DEVELOPER",
+    });
+    expect(closedReg.statusCode).toBe(403);
+    expect(closedReg.body.error.code).toBe("REGISTRATION_DISABLED");
+
+    // Admin can still register a VIEWER
+    const viewerReg = await request(app)
+      .post("/api/v1/auth/register")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({
+        email: "readonly@taskforge.local",
+        name: "Readonly Viewer",
+        password: "ViewerPassword123!",
+        role: "VIEWER",
+      });
+    expect(viewerReg.statusCode).toBe(201);
+    const viewerToken = viewerReg.body.token as string;
+
+    // VIEWER can read jobs but cannot create jobs
+    const viewerGet = await request(app)
+      .get("/api/v1/jobs")
+      .set("Authorization", `Bearer ${viewerToken}`);
+    expect(viewerGet.statusCode).toBe(200);
+
+    const viewerPost = await request(app)
+      .post("/api/v1/jobs")
+      .set("Authorization", `Bearer ${viewerToken}`)
+      .send({ name: "Blocked", type: "email.send", payload: {} });
+    expect(viewerPost.statusCode).toBe(403);
+
+    // /metrics requires auth when METRICS_PUBLIC=false
+    const unauthMetrics = await request(app).get("/metrics");
+    expect(unauthMetrics.statusCode).toBe(401);
+
+    const authedMetrics = await request(app)
+      .get("/metrics")
+      .set("Authorization", `Bearer ${adminToken}`);
+    expect(authedMetrics.statusCode).toBe(200);
+
+    // Manual retries receive distinct BullMQ dispatch IDs
+    expect(buildBullMqJobId("job123", 0)).toBe("job123:d0");
+    expect(buildBullMqJobId("job123", 2)).toBe("job123:d2");
   });
 });

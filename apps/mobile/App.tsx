@@ -35,9 +35,10 @@ function TaskForgeMobileShell() {
   const [userLabel, setUserLabel] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
 
-  // Settings form state
-  const [email, setEmail] = useState("admin@taskforge.local");
-  const [password, setPassword] = useState("TaskForgeAdmin123!");
+  // Settings form state (pre-filled only in dev mode; empty in production bundles)
+  const isDev = typeof __DEV__ !== "undefined" && __DEV__;
+  const [email, setEmail] = useState(isDev ? "admin@taskforge.local" : "");
+  const [password, setPassword] = useState(isDev ? "TaskForgeAdmin123!" : "");
   const [authError, setAuthError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 

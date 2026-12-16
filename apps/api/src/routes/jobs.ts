@@ -121,6 +121,8 @@ export function createJobsRouter(options: CreateJobsRouterOptions): Router {
           priority: created.priority,
           maxAttempts: created.maxAttempts,
           delayMs,
+          backoffBaseMs: created.backoffBaseMs,
+          dispatchAttempt: created.attemptCount,
         });
         created.outboxStatus = "PUBLISHED";
         await created.save();
@@ -278,9 +280,15 @@ export function createJobsRouter(options: CreateJobsRouterOptions): Router {
           priority: updated.priority,
           maxAttempts: updated.maxAttempts,
           delayMs: 0,
+          backoffBaseMs: updated.backoffBaseMs,
+          dispatchAttempt: updated.attemptCount,
         });
         updated.outboxStatus = "PUBLISHED";
         await updated.save();
+      }
+
+      if (options.queueDriver === "bullmq") {
+        await options.dispatcher.cancel?.(updated._id.toString(), updated.queue, updated.attemptCount);
       }
 
       return res.json({ job: serializeJob(updated) });
@@ -344,6 +352,10 @@ export function createJobsRouter(options: CreateJobsRouterOptions): Router {
         requestId: authReq.id,
         metadata: { name: updated.name },
       });
+
+      if (options.queueDriver === "bullmq") {
+        await options.dispatcher.cancel?.(updated._id.toString(), updated.queue, updated.attemptCount);
+      }
 
       return res.json({ job: serializeJob(updated) });
     }),

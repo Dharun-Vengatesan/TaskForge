@@ -156,6 +156,7 @@ export function setAuthToken(token: string | null): void {
   if (typeof window === "undefined") return;
   if (token) window.localStorage.setItem(AUTH_TOKEN_KEY, token);
   else window.localStorage.removeItem(AUTH_TOKEN_KEY);
+  window.dispatchEvent(new Event("taskforge-auth-changed"));
 }
 
 async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
@@ -174,6 +175,9 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
       error?: { message?: string };
     } | null;
     throw new Error(body?.error?.message ?? `Request failed (${response.status})`);
+  }
+  if (response.status === 204 || response.headers.get("content-length") === "0") {
+    return undefined as T;
   }
   return (await response.json()) as T;
 }
@@ -241,12 +245,8 @@ export const pauseSchedule = (id: string) =>
 export const resumeSchedule = (id: string) =>
   apiRequest<{ schedule: ScheduleItem }>(`/api/v1/schedules/${id}/resume`, { method: "POST" });
 
-export const deleteSchedule = async (id: string) => {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/schedules/${id}`, { method: "DELETE" });
-  if (!response.ok) {
-    throw new Error(`Failed to delete schedule (${response.status})`);
-  }
-};
+export const deleteSchedule = (id: string) =>
+  apiRequest<void>(`/api/v1/schedules/${id}`, { method: "DELETE" });
 
 export const fetchAnalytics = (hours = 24) =>
   apiRequest<AnalyticsResponse>(`/api/v1/analytics?hours=${hours}`);

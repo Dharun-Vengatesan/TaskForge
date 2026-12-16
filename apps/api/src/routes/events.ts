@@ -13,6 +13,7 @@ function asyncHandler(
 export interface CreateEventsRouterOptions {
   pollIntervalMs?: number;
   heartbeatIntervalMs?: number;
+  activeStreams?: Set<Response>;
 }
 
 function serializeEvent(doc: JobEventDocument) {
@@ -111,6 +112,7 @@ export function createEventsRouter(options: CreateEventsRouterOptions = {}): Rou
     let lastSeenId: string | null = isValidObjectId(rawCursor) ? rawCursor : null;
     let closed = false;
     let polling = false;
+    options.activeStreams?.add(res);
 
     writeSseFrame(res, null, "connected", {
       status: "connected",
@@ -168,14 +170,19 @@ export function createEventsRouter(options: CreateEventsRouterOptions = {}): Rou
       writeSseFrame(res, null, "heartbeat", { timestamp: new Date().toISOString() });
     }, heartbeatIntervalMs);
 
-    req.on("close", () => {
+    const cleanup = () => {
+      if (closed) return;
       closed = true;
       clearInterval(pollTimer);
       clearInterval(heartbeatTimer);
+      options.activeStreams?.delete(res);
       if (!res.writableEnded) {
         res.end();
       }
-    });
+    };
+
+    req.on("close", cleanup);
+    res.on("close", cleanup);
   });
 
   return router;

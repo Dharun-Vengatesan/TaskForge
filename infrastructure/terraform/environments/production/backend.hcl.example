@@ -1,0 +1,6 @@
+# Copy to backend.hcl (gitignored) and fill from infrastructure/terraform/bootstrap outputs.
+bucket         = "taskforge-terraform-state-replace-with-account-id"
+key            = "taskforge/production/terraform.tfstate"
+region         = "us-east-1"
+dynamodb_table = "taskforge-terraform-locks"
+encrypt        = true

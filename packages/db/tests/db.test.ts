@@ -1,5 +1,12 @@
 import { afterAll, describe, expect, it } from "vitest";
-import { connectMongo, disconnectMongo, JobModel, pingMongo } from "../src/index.js";
+import {
+  AuditLogModel,
+  connectMongo,
+  disconnectMongo,
+  JobEventModel,
+  JobModel,
+  pingMongo,
+} from "../src/index.js";
 
 const TEST_URI = process.env["MONGODB_URI"] ?? "mongodb://127.0.0.1:27017/taskforge_test";
 
@@ -37,5 +44,13 @@ describe("MongoDB persistence (@taskforge/db)", () => {
         idempotencyKey: idemKey,
       }),
     ).rejects.toThrow(/E11000|duplicate key/i);
+
+    await Promise.all([JobEventModel.syncIndexes(), AuditLogModel.syncIndexes()]);
+    const [eventIndexes, auditIndexes] = await Promise.all([
+      JobEventModel.collection.indexes(),
+      AuditLogModel.collection.indexes(),
+    ]);
+    expect(eventIndexes.some((idx) => typeof idx["expireAfterSeconds"] === "number")).toBe(true);
+    expect(auditIndexes.some((idx) => typeof idx["expireAfterSeconds"] === "number")).toBe(true);
   });
 });

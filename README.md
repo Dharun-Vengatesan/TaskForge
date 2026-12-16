@@ -8,21 +8,29 @@ TaskForge is a developer-focused background job processing and workflow orchestr
 
 ## Project Progress
 
-- **Current Stage:** All 6 Milestones Completed (47 Vitest unit/integration tests + 1 Playwright E2E test passing)
+- **Current Stage:** Core Platform (6 Milestones) + **TaskForge v0.2 AWS Deployment & CI/CD (8 Milestones) Complete locally** — **16 Vitest test files (54 tests)** + **1 Playwright E2E test** passing locally; zero live AWS resources provisioned automatically.
 - **Project Status:** [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md)
 - **12-Week Roadmap:** [docs/ROADMAP.md](docs/ROADMAP.md)
-- **Architecture & ER Diagram:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- **Core Architecture & ER Diagram:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - **API Reference:** [docs/API.md](docs/API.md)
-- **Production Deployment Guide:** [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)
+- **AWS v0.2 Architecture & Operations:**
+  - [docs/AWS_DEPLOYMENT_READINESS.md](docs/AWS_DEPLOYMENT_READINESS.md) — Readiness & security gap audit
+  - [docs/AWS_ARCHITECTURE.md](docs/AWS_ARCHITECTURE.md) — Target ECS Fargate, S3/CloudFront, ElastiCache & MongoDB Atlas architecture
+  - [docs/AWS_DEPLOYMENT.md](docs/AWS_DEPLOYMENT.md) — Terraform bootstrap, OIDC CI/CD, and rollback runbook
+  - [docs/SECURITY.md](docs/SECURITY.md) — Security controls & pre-deployment checklist
+  - [docs/COST_MANAGEMENT.md](docs/COST_MANAGEMENT.md) — Environment cost tiers, continuous charges & teardown guide
+  - [docs/AWS_TROUBLESHOOTING.md](docs/AWS_TROUBLESHOOTING.md) — Failed jobs, crashes, `/ready` & SSE playbooks
 
-| Milestone | Scope | Status |
+| Phase | Scope | Status |
 |---|---|---|
-| Milestone 1 | Monorepo, `@taskforge/config`, `@taskforge/shared`, API/Worker/Web skeletons, Docker Compose, CI | Completed |
-| Milestone 2 | `@taskforge/db` Mongoose models, Express Job REST API, Worker (`mongo` + `bullmq`) with 5 handlers, React Job Explorer | Completed |
-| Milestone 3 | Configurable backoff, duplicate-delivery guard, timeouts, lease recovery, delayed/scheduled & cron jobs | Completed |
-| Milestone 4 | SSE live monitoring (`/api/v1/events` with replay & heartbeats), Execution History, Recharts analytics | Completed |
-| Milestone 5 | DAG workflows, cycle validation, sequential & parallel steps, failure propagation & step retry | Completed |
-| Milestone 6 | JWT & API-key auth, RBAC, rate limiting, audit logs, `/metrics`, trace IDs, seed, Playwright E2E | Completed |
+| Core Platform (M1–M6) | Monorepo, MERN Job Engine, Reliability/Cron, SSE + Analytics, DAG Workflows, Auth/RBAC/Prometheus, Expo Mobile, Playwright E2E | Completed |
+| v0.2 M1 | Repository & AWS Readiness Audit ([docs/AWS_DEPLOYMENT_READINESS.md](docs/AWS_DEPLOYMENT_READINESS.md)) | Completed |
+| v0.2 M2 | Application, Security, BullMQ Parity, SSE Auth, and Multi-Stage Non-Root Docker Hardening | Completed |
+| v0.2 M3 | Terraform IaC Foundation (`infrastructure/terraform/` bootstrap, 9 modules, `dev`/`staging`/`production`) | Completed |
+| v0.2 M4 | GitHub Actions Docker Build, OIDC ECR Publishing & Security/IaC Scan Workflows | Completed |
+| v0.2 M5–M6 | ECS Fargate API/Worker & S3/CloudFront OIDC Deploy Workflows + Vite Chunk Splitting | Completed |
+| v0.2 M7 | MongoDB TTL Retention, Queue/Capacity `/metrics`, CloudWatch Alarms, AWS Budgets, Security & Cost Docs | Completed |
+| v0.2 M8 | Final AWS Documentation, Deployment/Rollback Runbooks & Full Workspace Verification | Completed |
 
 ---
 
@@ -41,8 +49,10 @@ taskforge/
     shared/       # Domain types, Zod schemas, state machine, cron parser, DAG validator
   tests/
     e2e/          # Playwright end-to-end browser tests
-  docker/         # Dockerfiles for api, worker, web
-  docs/           # ARCHITECTURE.md, API.md, DEPLOYMENT.md, PROJECT_STATUS.md, ROADMAP.md
+  docker/         # Multi-stage non-root Dockerfiles (api, worker, web) + nginx.conf
+  infrastructure/ # Terraform remote state bootstrap, modules & dev/staging/production stacks
+  docs/           # Core + AWS v0.2 architecture, security, cost, deployment & troubleshooting docs
+  .github/        # CI, Docker/ECR, Security/Trivy/Terraform scan, and OIDC deploy workflows
   docker-compose.yml
   pnpm-workspace.yaml
 ```
@@ -102,7 +112,9 @@ docker compose up --build
 
 ```bat
 cd C:\Users\placement\.gemini\antigravity\scratch\taskforge
+pnpm lint
 pnpm typecheck
+pnpm build
 pnpm test
 pnpm test:e2e
 ```
@@ -112,4 +124,5 @@ pnpm test:e2e
 ## Known Limitations
 
 - Local Windows verification runs with `QUEUE_DRIVER=mongo` against live MongoDB (`127.0.0.1:27017`); `QUEUE_DRIVER=bullmq` with Redis is compiled and configured in `docker-compose.yml` but requires Docker/Redis to execute live.
-- Cloud deployment has not been run; see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for production hardening steps.
+- `docker`, `terraform`, and `aws` CLIs are not installed on this local Windows development machine, so container image builds, `terraform fmt`/`validate`, and Trivy scans run in GitHub Actions workflows rather than locally.
+- Zero AWS resources have been provisioned automatically; see [docs/COST_MANAGEMENT.md](docs/COST_MANAGEMENT.md) and [docs/AWS_DEPLOYMENT.md](docs/AWS_DEPLOYMENT.md) before applying Terraform.

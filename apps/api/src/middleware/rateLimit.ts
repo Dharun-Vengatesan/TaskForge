@@ -8,13 +8,33 @@ interface RateBucket {
 }
 
 /**
- * Fixed-window rate limiter keyed by authenticated user/API key or client IP.
+ * Bounded fixed-window rate limiter keyed by authenticated user/API key or client IP.
  */
 export function createRateLimitMiddleware(config: ApiConfig) {
   const buckets = new Map<string, RateBucket>();
+  const MAX_BUCKETS = 10_000;
+  let lastSweepAt = Date.now();
+
+  const sweepExpired = (now: number) => {
+    for (const [bucketKey, bucket] of buckets.entries()) {
+      if (bucket.resetAt <= now) {
+        buckets.delete(bucketKey);
+      }
+    }
+    while (buckets.size >= MAX_BUCKETS) {
+      const oldestKey = buckets.keys().next().value;
+      if (oldestKey === undefined) break;
+      buckets.delete(oldestKey);
+    }
+    lastSweepAt = now;
+  };
 
   return (req: Request, res: Response, next: NextFunction) => {
     const now = Date.now();
+    if (now - lastSweepAt >= config.API_RATE_LIMIT_WINDOW_MS || buckets.size >= MAX_BUCKETS) {
+      sweepExpired(now);
+    }
+
     const authReq = req as AuthenticatedRequest;
     const key = authReq.auth?.userId ?? req.ip ?? "anonymous";
 

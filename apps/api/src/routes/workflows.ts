@@ -258,6 +258,8 @@ export function createWorkflowsRouter(options: CreateWorkflowsRouterOptions): Ro
           priority: updatedJob.priority,
           maxAttempts: updatedJob.maxAttempts,
           delayMs: 0,
+          backoffBaseMs: updatedJob.backoffBaseMs,
+          dispatchAttempt: updatedJob.attemptCount,
         });
         updatedJob.outboxStatus = "PUBLISHED";
         await updatedJob.save();
@@ -378,6 +380,8 @@ export function createWorkflowsRouter(options: CreateWorkflowsRouterOptions): Ro
             priority: job.priority,
             maxAttempts: job.maxAttempts,
             delayMs: 0,
+            backoffBaseMs: job.backoffBaseMs,
+            dispatchAttempt: job.attemptCount,
           });
           job.outboxStatus = "PUBLISHED";
           await job.save();

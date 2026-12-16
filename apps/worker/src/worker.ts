@@ -1,13 +1,23 @@
 import os from "node:os";
-import { Worker as BullWorker } from "bullmq";
+import { Queue as BullQueue, Worker as BullWorker } from "bullmq";
 import { Redis } from "ioredis";
-import { createLogger, type Logger, type WorkerConfig } from "@taskforge/config";
+import {
+  buildRedisConnectionOptions,
+  createLogger,
+  type Logger,
+  type WorkerConfig,
+} from "@taskforge/config";
 import { JobModel, WorkerModel, type JobDocument } from "@taskforge/db";
 import { QUEUE_NAMES } from "@taskforge/shared";
 import { executeClaimedJob } from "./executor.js";
 import { createDefaultHandlerRegistry } from "./handlers/builtInHandlers.js";
 import type { HandlerRegistry } from "./handlers/registry.js";
-import { recoverStaleJobsOnce, tickSchedulesOnce } from "./scheduler.js";
+import {
+  publishPendingOutboxJobsOnce,
+  recoverStaleJobsOnce,
+  tickSchedulesOnce,
+  type OnJobQueuedCallback,
+} from "./scheduler.js";
 import { tickWorkflowExecutionsOnce } from "./workflowOrchestrator.js";
 
 export interface WorkerRuntime {
@@ -82,12 +92,73 @@ export function createWorkerRuntime(options: CreateWorkerRuntimeOptions): Worker
 
   let running = false;
   let activeJobs = 0;
+  let maintenanceInFlight = false;
   let stoppingPromise: Promise<void> | null = null;
   let pollTimer: NodeJS.Timeout | null = null;
   let heartbeatTimer: NodeJS.Timeout | null = null;
   let redisConnection: Redis | null = null;
   const bullWorkers: BullWorker[] = [];
+  const bullQueues = new Map<string, BullQueue>();
   const inFlight = new Set<Promise<void>>();
+
+  const dispatchToBullMq: OnJobQueuedCallback = async (job) => {
+    if (!redisConnection) {
+      throw new Error("Redis connection is not initialized for BullMQ dispatch");
+    }
+    let queue = bullQueues.get(job.queue);
+    if (!queue) {
+      queue = new BullQueue(job.queue, { connection: redisConnection });
+      bullQueues.set(job.queue, queue);
+    }
+    const bullJobId = `${job.id}:d${Math.max(0, job.dispatchAttempt ?? 0)}`;
+    const existing = await queue.getJob(bullJobId);
+    if (existing) {
+      const state = await existing.getState().catch(() => "unknown");
+      if (state === "failed" || state === "completed") {
+        await existing.remove().catch(() => undefined);
+      }
+    }
+    await queue.add(
+      "execute",
+      { jobId: job.id },
+      {
+        jobId: bullJobId,
+        priority: 11 - job.priority,
+        delay: job.delayMs ?? 0,
+        attempts: job.maxAttempts,
+        backoff: {
+          type: "exponential",
+          delay: job.backoffBaseMs ?? 1000,
+        },
+        removeOnComplete: 500,
+        removeOnFail: 1000,
+      },
+    );
+  };
+
+  const getOnJobQueuedCallback = (): OnJobQueuedCallback | undefined =>
+    options.config.QUEUE_DRIVER === "bullmq" ? dispatchToBullMq : undefined;
+
+  const startLeaseRenewal = (jobId: string): NodeJS.Timeout => {
+    const timer = setInterval(() => {
+      void JobModel.updateOne(
+        {
+          _id: jobId,
+          status: "RUNNING",
+          lockedBy: options.config.WORKER_ID,
+        },
+        {
+          $set: {
+            lockedUntil: new Date(Date.now() + 60_000),
+          },
+        },
+      ).catch((err) => {
+        logger.warn({ err, jobId }, "Failed to renew worker job lease");
+      });
+    }, 20_000);
+    timer.unref();
+    return timer;
+  };
 
   const registerHeartbeat = async (status: "ONLINE" | "DRAINING" | "OFFLINE") => {
     try {
@@ -118,6 +189,7 @@ export function createWorkerRuntime(options: CreateWorkerRuntimeOptions): Worker
 
   const runTrackedJob = (job: JobDocument) => {
     activeJobs += 1;
+    const leaseTimer = startLeaseRenewal(job._id.toString());
     const task = executeClaimedJob({
       job,
       workerId: options.config.WORKER_ID,
@@ -129,6 +201,7 @@ export function createWorkerRuntime(options: CreateWorkerRuntimeOptions): Worker
         logger.error({ err, jobId: job._id.toString() }, "Unexpected job execution failure");
       })
       .finally(() => {
+        clearInterval(leaseTimer);
         activeJobs = Math.max(0, activeJobs - 1);
         inFlight.delete(task);
       });
@@ -136,14 +209,34 @@ export function createWorkerRuntime(options: CreateWorkerRuntimeOptions): Worker
     inFlight.add(task);
   };
 
+  const runMaintenanceOnce = async () => {
+    if (!running || maintenanceInFlight) {
+      return;
+    }
+    maintenanceInFlight = true;
+    try {
+      const onJobQueued = getOnJobQueuedCallback();
+      await recoverStaleJobsOnce(options.config.WORKER_ID, logger, onJobQueued);
+      await tickSchedulesOnce(options.config.WORKER_ID, logger, onJobQueued);
+      await tickWorkflowExecutionsOnce(options.config.WORKER_ID, logger, onJobQueued);
+      if (onJobQueued) {
+        await publishPendingOutboxJobsOnce(logger, onJobQueued);
+      }
+    } finally {
+      maintenanceInFlight = false;
+    }
+  };
+
   const runMaintenanceAndPoll = async (): Promise<number> => {
     if (!running) {
       return 0;
     }
 
-    await recoverStaleJobsOnce(options.config.WORKER_ID, logger);
-    await tickSchedulesOnce(options.config.WORKER_ID, logger);
-    await tickWorkflowExecutionsOnce(options.config.WORKER_ID, logger);
+    await runMaintenanceOnce();
+
+    if (options.config.QUEUE_DRIVER === "bullmq") {
+      return 0;
+    }
 
     let claimedCount = 0;
     while (running && activeJobs + claimedCount < options.config.WORKER_CONCURRENCY) {
@@ -162,10 +255,12 @@ export function createWorkerRuntime(options: CreateWorkerRuntimeOptions): Worker
     registry,
     isRunning: () => running,
     pollOnce: runMaintenanceAndPoll,
-    tickSchedulesOnce: () => tickSchedulesOnce(options.config.WORKER_ID, logger),
-    recoverStaleJobsOnce: () => recoverStaleJobsOnce(options.config.WORKER_ID, logger),
+    tickSchedulesOnce: () =>
+      tickSchedulesOnce(options.config.WORKER_ID, logger, getOnJobQueuedCallback()),
+    recoverStaleJobsOnce: () =>
+      recoverStaleJobsOnce(options.config.WORKER_ID, logger, getOnJobQueuedCallback()),
     tickWorkflowExecutionsOnce: () =>
-      tickWorkflowExecutionsOnce(options.config.WORKER_ID, logger),
+      tickWorkflowExecutionsOnce(options.config.WORKER_ID, logger, getOnJobQueuedCallback()),
     start: async () => {
       if (running) {
         return;
@@ -180,12 +275,7 @@ export function createWorkerRuntime(options: CreateWorkerRuntimeOptions): Worker
       }
 
       if (options.config.QUEUE_DRIVER === "bullmq") {
-        redisConnection = new Redis({
-          host: options.config.REDIS_HOST,
-          port: options.config.REDIS_PORT,
-          password: options.config.REDIS_PASSWORD || undefined,
-          maxRetriesPerRequest: null,
-        });
+        redisConnection = new Redis(buildRedisConnectionOptions(options.config));
 
         for (const queueName of queues) {
           const bw = new BullWorker<{ jobId: string }>(
@@ -208,14 +298,21 @@ export function createWorkerRuntime(options: CreateWorkerRuntimeOptions): Worker
               if (!claimed) {
                 return;
               }
-              const outcome = await executeClaimedJob({
-                job: claimed,
-                workerId: options.config.WORKER_ID,
-                registry,
-                logger,
-              });
-              if (outcome === "RETRYING") {
-                throw new Error("Re-queuing via BullMQ backoff");
+              activeJobs += 1;
+              const leaseTimer = startLeaseRenewal(claimed._id.toString());
+              try {
+                const outcome = await executeClaimedJob({
+                  job: claimed,
+                  workerId: options.config.WORKER_ID,
+                  registry,
+                  logger,
+                });
+                if (outcome === "RETRYING") {
+                  throw new Error("Re-queuing via BullMQ backoff");
+                }
+              } finally {
+                clearInterval(leaseTimer);
+                activeJobs = Math.max(0, activeJobs - 1);
               }
             },
             {
@@ -224,6 +321,13 @@ export function createWorkerRuntime(options: CreateWorkerRuntimeOptions): Worker
             },
           );
           bullWorkers.push(bw);
+        }
+
+        if (enableDbPolling) {
+          await runMaintenanceOnce();
+          pollTimer = setInterval(() => {
+            void runMaintenanceOnce();
+          }, options.config.WORKER_POLL_INTERVAL_MS);
         }
       } else if (enableDbPolling) {
         await runMaintenanceAndPoll();
@@ -269,6 +373,9 @@ export function createWorkerRuntime(options: CreateWorkerRuntimeOptions): Worker
 
         await Promise.all(bullWorkers.map((w) => w.close()));
         bullWorkers.length = 0;
+
+        await Promise.all(Array.from(bullQueues.values()).map((q) => q.close()));
+        bullQueues.clear();
 
         if (redisConnection) {
           await redisConnection.quit().catch(() => redisConnection?.disconnect());

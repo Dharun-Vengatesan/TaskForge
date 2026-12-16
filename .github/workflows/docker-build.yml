@@ -1,0 +1,104 @@
+name: TaskForge Docker Build & ECR Publish
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target AWS environment for ECR repository naming
+        required: true
+        default: dev
+        type: choice
+        options:
+          - dev
+          - staging
+          - production
+      push_to_ecr:
+        description: Push built images to Amazon ECR (requires AWS OIDC role variable)
+        required: true
+        default: true
+        type: boolean
+
+concurrency:
+  group: docker-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  build-and-publish:
+    name: Build & Publish (${{ matrix.service }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [api, worker, web]
+
+    env:
+      TARGET_ENV: ${{ inputs.environment || vars.DEFAULT_AWS_ENVIRONMENT || 'dev' }}
+      PUSH_ENABLED: ${{ github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.push_to_ecr) && vars.AWS_DEPLOY_ROLE_ARN != '' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Configure AWS credentials via GitHub OIDC
+        if: env.PUSH_ENABLED == 'true'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+
+      - name: Log in to Amazon ECR
+        if: env.PUSH_ENABLED == 'true'
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Resolve ECR image reference and tags
+        id: meta
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          REPO_NAME: ${{ format('{0}-{1}-{2}', vars.PROJECT_SLUG || 'taskforge', env.TARGET_ENV, matrix.service) }}
+        run: |
+          if [ "${{ env.PUSH_ENABLED }}" = "true" ]; then
+            IMAGE_NAME="${ECR_REGISTRY}/${REPO_NAME}"
+          else
+            IMAGE_NAME="taskforge-${matrix.service}"
+          fi
+          TAGS="${IMAGE_NAME}:${{ github.sha }}"
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            VERSION_TAG="${GITHUB_REF_NAME#v}"
+            TAGS="${TAGS},${IMAGE_NAME}:${VERSION_TAG}"
+          fi
+          echo "image=${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
+          echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and optionally push Docker image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/${{ matrix.service }}.Dockerfile
+          push: ${{ env.PUSH_ENABLED == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          build-args: |
+            VITE_API_BASE_URL=${{ vars.VITE_API_BASE_URL || 'http://localhost:3001' }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+          provenance: false
+
+      - name: Summarize image build
+        run: |
+          echo "### Image: ${{ matrix.service }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Push enabled: ${{ env.PUSH_ENABLED }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Tags: \`${{ steps.meta.outputs.tags }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Digest: \`${{ steps.build.outputs.digest }}\`" >> "$GITHUB_STEP_SUMMARY"

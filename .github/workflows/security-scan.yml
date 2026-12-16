@@ -1,0 +1,133 @@
+name: TaskForge Security & IaC Scan
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  repo-and-dependency-audit:
+    name: Secrets, Misconfig & Dependency Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Audit high/critical pnpm dependencies
+        run: pnpm audit --audit-level=high || true
+
+      - name: Scan repository for leaked secrets (Trivy FS Secret Scan)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: secret
+          exit-code: "1"
+
+      - name: Scan repository dependencies for CRITICAL vulnerabilities (Trivy FS Vuln)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln
+          ignore-unfixed: true
+          severity: CRITICAL
+          exit-code: "1"
+
+  terraform-validate-and-scan:
+    name: Terraform Fmt, Validate & IaC Security
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~1.9.0"
+
+      - name: Check Terraform formatting
+        run: terraform fmt -check -recursive infrastructure/terraform
+
+      - name: Validate Terraform configurations offline
+        run: |
+          for dir in bootstrap environments/dev environments/staging environments/production; do
+            echo "::group::Validating infrastructure/terraform/$dir"
+            terraform -chdir="infrastructure/terraform/$dir" init -backend=false -input=false
+            terraform -chdir="infrastructure/terraform/$dir" validate
+            echo "::endgroup::"
+          done
+
+      - name: Scan Terraform IaC for HIGH/CRITICAL advisories (report table)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: config
+          scan-ref: infrastructure/terraform
+          format: table
+          severity: CRITICAL,HIGH
+          exit-code: "0"
+
+      - name: Fail on CRITICAL Terraform IaC misconfigurations
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: config
+          scan-ref: infrastructure/terraform
+          severity: CRITICAL
+          exit-code: "1"
+
+  container-image-scan:
+    name: Container Vulnerability Scan (${{ matrix.service }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [api, worker, web]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build local container image for scanning
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/${{ matrix.service }}.Dockerfile
+          load: true
+          tags: taskforge-${{ matrix.service }}:scan-${{ github.sha }}
+          cache-from: type=gha,scope=scan-${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=scan-${{ matrix.service }}
+
+      - name: Scan built image with Trivy (HIGH/CRITICAL report, fail on CRITICAL)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: taskforge-${{ matrix.service }}:scan-${{ github.sha }}
+          format: table
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL
+          exit-code: "1"

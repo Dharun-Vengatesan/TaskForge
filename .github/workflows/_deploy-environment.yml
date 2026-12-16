@@ -1,0 +1,289 @@
+name: TaskForge Reusable AWS Deploy
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: Target deployment environment (dev, staging, production)
+        required: true
+        type: string
+      image_tag:
+        description: Immutable Docker image tag (commit SHA or release tag)
+        required: true
+        type: string
+      deploy_api:
+        description: Build and deploy taskforge-api ECS service
+        required: false
+        default: true
+        type: boolean
+      deploy_worker:
+        description: Build and deploy taskforge-worker ECS service
+        required: false
+        default: true
+        type: boolean
+      deploy_web:
+        description: Build and deploy React dashboard to S3 and invalidate CloudFront
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  prepare-images:
+    name: Build & Push Images (${{ inputs.environment }})
+    if: inputs.deploy_api || inputs.deploy_worker
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [api, worker]
+
+    steps:
+      - name: Validate deployment configuration
+        run: |
+          if [ -z "${{ vars.AWS_DEPLOY_ROLE_ARN }}" ]; then
+            echo "::error::Missing environment variable AWS_DEPLOY_ROLE_ARN for ${{ inputs.environment }}"
+            exit 1
+          fi
+
+      - name: Skip unselected service
+        id: select
+        run: |
+          ENABLED="false"
+          if [ "${{ matrix.service }}" = "api" ] && [ "${{ inputs.deploy_api }}" = "true" ]; then ENABLED="true"; fi
+          if [ "${{ matrix.service }}" = "worker" ] && [ "${{ inputs.deploy_worker }}" = "true" ]; then ENABLED="true"; fi
+          echo "enabled=${ENABLED}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout repository
+        if: steps.select.outputs.enabled == 'true'
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials via GitHub OIDC
+        if: steps.select.outputs.enabled == 'true'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+
+      - name: Log in to Amazon ECR
+        if: steps.select.outputs.enabled == 'true'
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Check whether immutable image tag already exists in ECR
+        if: steps.select.outputs.enabled == 'true'
+        id: ecr-check
+        env:
+          REPO_NAME: ${{ format('{0}-{1}-{2}', vars.PROJECT_SLUG || 'taskforge', inputs.environment, matrix.service) }}
+        run: |
+          if aws ecr describe-images --repository-name "$REPO_NAME" --image-ids "imageTag=${{ inputs.image_tag }}" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Docker Buildx
+        if: steps.select.outputs.enabled == 'true' && steps.ecr-check.outputs.exists == 'false'
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push immutable image to ECR
+        if: steps.select.outputs.enabled == 'true' && steps.ecr-check.outputs.exists == 'false'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/${{ matrix.service }}.Dockerfile
+          push: true
+          tags: ${{ steps.login-ecr.outputs.registry }}/${{ format('{0}-{1}-{2}', vars.PROJECT_SLUG || 'taskforge', inputs.environment, matrix.service) }}:${{ inputs.image_tag }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+          provenance: false
+
+  deploy-api:
+    name: Deploy ECS API (${{ inputs.environment }})
+    needs: [prepare-images]
+    if: always() && inputs.deploy_api && (needs.prepare-images.result == 'success' || needs.prepare-images.result == 'skipped')
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+
+    steps:
+      - name: Configure AWS credentials via GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+
+      - name: Register updated API task definition & roll ECS service
+        id: ecs-api
+        env:
+          CLUSTER_NAME: ${{ vars.ECS_CLUSTER_NAME || format('{0}-{1}-cluster', vars.PROJECT_SLUG || 'taskforge', inputs.environment) }}
+          SERVICE_NAME: ${{ vars.API_SERVICE_NAME || format('{0}-{1}-api', vars.PROJECT_SLUG || 'taskforge', inputs.environment) }}
+          TD_FAMILY: ${{ vars.API_TASK_DEFINITION_FAMILY || format('{0}-{1}-api', vars.PROJECT_SLUG || 'taskforge', inputs.environment) }}
+          REPO_NAME: ${{ format('{0}-{1}-api', vars.PROJECT_SLUG || 'taskforge', inputs.environment) }}
+        run: |
+          ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          REGION="${{ vars.AWS_REGION || 'us-east-1' }}"
+          IMAGE_URI="${ACCOUNT_ID}.dkr.ecr.${REGION}.amazonaws.com/${REPO_NAME}:${{ inputs.image_tag }}"
+
+          aws ecs describe-task-definition --task-definition "$TD_FAMILY" --query taskDefinition > current-td.json
+          jq --arg IMAGE "$IMAGE_URI" '
+            del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy) |
+            .containerDefinitions |= map(if .name == "api" then .image = $IMAGE else . end)
+          ' current-td.json > new-td.json
+
+          NEW_TD_ARN=$(aws ecs register-task-definition --cli-input-json file://new-td.json --query 'taskDefinition.taskDefinitionArn' --output text)
+          aws ecs update-service --cluster "$CLUSTER_NAME" --service "$SERVICE_NAME" --task-definition "$NEW_TD_ARN" --force-new-deployment >/dev/null
+          echo "Waiting for API service stability: $CLUSTER_NAME / $SERVICE_NAME"
+          aws ecs wait services-stable --cluster "$CLUSTER_NAME" --services "$SERVICE_NAME"
+          echo "task_definition_arn=$NEW_TD_ARN" >> "$GITHUB_OUTPUT"
+
+  deploy-worker:
+    name: Deploy ECS Worker (${{ inputs.environment }})
+    needs: [prepare-images]
+    if: always() && inputs.deploy_worker && (needs.prepare-images.result == 'success' || needs.prepare-images.result == 'skipped')
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+
+    steps:
+      - name: Configure AWS credentials via GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+
+      - name: Register updated Worker task definition & roll ECS service
+        id: ecs-worker
+        env:
+          CLUSTER_NAME: ${{ vars.ECS_CLUSTER_NAME || format('{0}-{1}-cluster', vars.PROJECT_SLUG || 'taskforge', inputs.environment) }}
+          SERVICE_NAME: ${{ vars.WORKER_SERVICE_NAME || format('{0}-{1}-worker', vars.PROJECT_SLUG || 'taskforge', inputs.environment) }}
+          TD_FAMILY: ${{ vars.WORKER_TASK_DEFINITION_FAMILY || format('{0}-{1}-worker', vars.PROJECT_SLUG || 'taskforge', inputs.environment) }}
+          REPO_NAME: ${{ format('{0}-{1}-worker', vars.PROJECT_SLUG || 'taskforge', inputs.environment) }}
+        run: |
+          ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          REGION="${{ vars.AWS_REGION || 'us-east-1' }}"
+          IMAGE_URI="${ACCOUNT_ID}.dkr.ecr.${REGION}.amazonaws.com/${REPO_NAME}:${{ inputs.image_tag }}"
+
+          aws ecs describe-task-definition --task-definition "$TD_FAMILY" --query taskDefinition > current-td.json
+          jq --arg IMAGE "$IMAGE_URI" '
+            del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy) |
+            .containerDefinitions |= map(if .name == "worker" then .image = $IMAGE else . end)
+          ' current-td.json > new-td.json
+
+          NEW_TD_ARN=$(aws ecs register-task-definition --cli-input-json file://new-td.json --query 'taskDefinition.taskDefinitionArn' --output text)
+          aws ecs update-service --cluster "$CLUSTER_NAME" --service "$SERVICE_NAME" --task-definition "$NEW_TD_ARN" --force-new-deployment >/dev/null
+          echo "Waiting for Worker service stability: $CLUSTER_NAME / $SERVICE_NAME"
+          aws ecs wait services-stable --cluster "$CLUSTER_NAME" --services "$SERVICE_NAME"
+          echo "task_definition_arn=$NEW_TD_ARN" >> "$GITHUB_OUTPUT"
+
+  deploy-web:
+    name: Deploy Frontend S3 + CloudFront (${{ inputs.environment }})
+    if: inputs.deploy_web
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+
+    steps:
+      - name: Validate frontend deploy configuration
+        run: |
+          if [ -z "${{ vars.AWS_DEPLOY_ROLE_ARN }}" ] || [ -z "${{ vars.FRONTEND_S3_BUCKET }}" ] || [ -z "${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}" ]; then
+            echo "::error::Missing AWS_DEPLOY_ROLE_ARN, FRONTEND_S3_BUCKET, or CLOUDFRONT_DISTRIBUTION_ID environment variables"
+            exit 1
+          fi
+          if [ -z "${{ vars.VITE_API_BASE_URL }}" ]; then
+            echo "::error::VITE_API_BASE_URL must be configured for ${{ inputs.environment }}"
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install and build web bundle
+        env:
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
+        run: |
+          pnpm install --frozen-lockfile --filter @taskforge/web...
+          pnpm --filter @taskforge/web build
+
+      - name: Configure AWS credentials via GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+
+      - name: Sync static assets to S3 & invalidate CloudFront
+        run: |
+          aws s3 sync apps/web/dist/assets "s3://${{ vars.FRONTEND_S3_BUCKET }}/assets" \
+            --delete \
+            --cache-control "public, max-age=31536000, immutable"
+
+          aws s3 sync apps/web/dist "s3://${{ vars.FRONTEND_S3_BUCKET }}" \
+            --exclude "assets/*" \
+            --delete \
+            --cache-control "no-cache, no-store, must-revalidate"
+
+          INVALIDATION_ID=$(aws cloudfront create-invalidation \
+            --distribution-id "${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}" \
+            --paths "/index.html" "/*" \
+            --query "Invalidation.Id" \
+            --output text)
+          echo "Created CloudFront invalidation: $INVALIDATION_ID"
+          aws cloudfront wait invalidation-completed \
+            --distribution-id "${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}" \
+            --id "$INVALIDATION_ID"
+
+  verify-deployment:
+    name: Verify Deployed Health (${{ inputs.environment }})
+    needs: [deploy-api, deploy-worker, deploy-web]
+    if: always()
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+
+    steps:
+      - name: Fail if any requested deploy job failed or cancelled
+        run: |
+          for status in "${{ needs.deploy-api.result }}" "${{ needs.deploy-worker.result }}" "${{ needs.deploy-web.result }}"; do
+            if [ "$status" = "failure" ] || [ "$status" = "cancelled" ]; then
+              echo "::error::Deployment job reported $status"
+              exit 1
+            fi
+          done
+
+      - name: Verify API /health and /ready endpoints
+        if: inputs.deploy_api
+        run: |
+          API_URL="${{ vars.API_PUBLIC_URL || vars.VITE_API_BASE_URL }}"
+          if [ -z "$API_URL" ]; then
+            echo "::error::API_PUBLIC_URL or VITE_API_BASE_URL must be set to verify deployed API health"
+            exit 1
+          fi
+          API_URL="${API_URL%/}"
+          for attempt in 1 2 3 4 5; do
+            if curl -fsS "${API_URL}/health" && curl -fsS "${API_URL}/ready"; then
+              echo "API health and readiness verified."
+              exit 0
+            fi
+            echo "Attempt $attempt failed; retrying in 10s..."
+            sleep 10
+          done
+          echo "::error::API health/readiness check failed after 5 attempts"
+          exit 1
+
+      - name: Verify Frontend CloudFront response
+        if: inputs.deploy_web && vars.FRONTEND_PUBLIC_URL != ''
+        run: |
+          FRONT_URL="${{ vars.FRONTEND_PUBLIC_URL }}"
+          curl -fsSL "${FRONT_URL%/}/index.html" >/dev/null
+          echo "Frontend origin verified at ${FRONT_URL}"

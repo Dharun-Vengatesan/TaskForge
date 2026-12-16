@@ -30,7 +30,7 @@ test.describe("TaskForge Dashboard End-to-End (Real Processes)", () => {
     const rootDir = process.cwd();
     const sharedEnv = {
       ...process.env,
-      NODE_ENV: "production",
+      NODE_ENV: "test",
       LOG_LEVEL: "warn",
       MONGODB_URI: E2E_MONGO_URI,
       QUEUE_DRIVER: "mongo",

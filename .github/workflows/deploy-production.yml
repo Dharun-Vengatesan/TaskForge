@@ -1,0 +1,47 @@
+name: Deploy TaskForge (Production)
+
+# Requires manual approval configured on GitHub Repository Environment "production"
+# before any OIDC credential exchange, ECS rollout, or S3/CloudFront deployment runs.
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: Immutable Docker image tag (release tag or verified commit SHA)
+        required: true
+        type: string
+      deploy_api:
+        description: Deploy API service to ECS
+        required: false
+        default: true
+        type: boolean
+      deploy_worker:
+        description: Deploy Worker service to ECS
+        required: false
+        default: true
+        type: boolean
+      deploy_web:
+        description: Deploy Web dashboard to S3 & CloudFront
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    uses: ./.github/workflows/_deploy-environment.yml
+    with:
+      environment: production
+      image_tag: ${{ inputs.image_tag || github.sha }}
+      deploy_api: ${{ inputs.deploy_api != false }}
+      deploy_worker: ${{ inputs.deploy_worker != false }}
+      deploy_web: ${{ inputs.deploy_web != false }}

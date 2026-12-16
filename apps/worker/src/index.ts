@@ -1,3 +1,4 @@
+import http from "node:http";
 import { createLogger, loadWorkerConfig } from "@taskforge/config";
 import { connectMongo, disconnectMongo } from "@taskforge/db";
 import { createWorkerRuntime } from "./worker.js";
@@ -15,6 +16,33 @@ async function main(): Promise<void> {
 
   const runtime = createWorkerRuntime({ config, logger });
 
+  let healthServer: http.Server | null = null;
+  if (config.WORKER_HEALTH_PORT > 0) {
+    healthServer = http.createServer((req, res) => {
+      if (req.url === "/health") {
+        const healthy = runtime.isRunning();
+        res.writeHead(healthy ? 200 : 503, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            status: healthy ? "ok" : "draining",
+            service: "taskforge-worker",
+            workerId: runtime.workerId,
+            queueDriver: config.QUEUE_DRIVER,
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    healthServer.listen(config.WORKER_HEALTH_PORT, "0.0.0.0", () => {
+      logger.info(
+        { port: config.WORKER_HEALTH_PORT, workerId: runtime.workerId },
+        "Worker HTTP health server listening",
+      );
+    });
+  }
+
   const shutdown = async (signal: string) => {
     const timer = setTimeout(() => {
       logger.error(
@@ -26,6 +54,9 @@ async function main(): Promise<void> {
 
     try {
       await runtime.stop(signal);
+      if (healthServer) {
+        await new Promise<void>((resolve) => healthServer?.close(() => resolve()));
+      }
       await disconnectMongo();
       clearTimeout(timer);
       process.exit(0);

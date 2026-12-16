@@ -1,0 +1,3 @@
+state_bucket_name = "taskforge-terraform-state-replace-with-account-id"
+lock_table_name   = "taskforge-terraform-locks"
+aws_region        = "us-east-1"

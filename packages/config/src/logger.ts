@@ -16,10 +16,18 @@ const REDACT_PATHS = [
   "apiKey",
   "secret",
   "token",
+  "connectionString",
+  "MONGODB_URI",
+  "REDIS_URL",
+  "REDIS_PASSWORD",
   "*.password",
   "*.apiKey",
   "*.token",
   "*.secret",
+  "*.mongodbUri",
+  "*.redisUrl",
+  "*.redisPassword",
+  "*.connectionString",
 ];
 
 /**

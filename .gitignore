@@ -14,6 +14,16 @@ build/
 .env.local
 .env.*.local
 
+# Terraform state and local configs
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+backend.hcl
+!backend.hcl.example
+.terraform.lock.hcl
+
 # Logs & test outputs
 logs/
 *.log

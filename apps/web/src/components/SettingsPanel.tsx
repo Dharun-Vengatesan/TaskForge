@@ -18,9 +18,9 @@ export function SettingsPanel() {
   const queryClient = useQueryClient();
   const [token, setToken] = useState<string | null>(() => getAuthToken());
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
-  const [email, setEmail] = useState("admin@taskforge.local");
-  const [name, setName] = useState("TaskForge Admin");
-  const [password, setPassword] = useState("TaskForgeAdmin123!");
+  const [email, setEmail] = useState(import.meta.env.DEV ? "admin@taskforge.local" : "");
+  const [name, setName] = useState(import.meta.env.DEV ? "TaskForge Admin" : "");
+  const [password, setPassword] = useState(import.meta.env.DEV ? "TaskForgeAdmin123!" : "");
   const [authError, setAuthError] = useState<string | null>(null);
   const [keyName, setKeyName] = useState("Local CLI Key");
   const [newPlaintextKey, setNewPlaintextKey] = useState<string | null>(null);

@@ -10,7 +10,11 @@ import {
 } from "@taskforge/db";
 import { executeClaimedJob } from "../src/executor.js";
 import { createDefaultHandlerRegistry } from "../src/handlers/builtInHandlers.js";
-import { recoverStaleJobsOnce, tickSchedulesOnce } from "../src/scheduler.js";
+import {
+  publishPendingOutboxJobsOnce,
+  recoverStaleJobsOnce,
+  tickSchedulesOnce,
+} from "../src/scheduler.js";
 
 const TEST_URI =
   process.env["MONGODB_URI"] ?? "mongodb://127.0.0.1:27017/taskforge_reliability_test";
@@ -150,5 +154,34 @@ describe("Reliability Engine & Repeatable Scheduler", () => {
     expect(spawnedJob?.idempotencyKey).toBe(
       `schedule:${schedule._id.toString()}:${dueTime.getTime()}`,
     );
+  });
+
+  it("publishes aged PENDING outbox jobs in BullMQ mode and marks them PUBLISHED", async () => {
+    const staleDate = new Date(Date.now() - 5_000);
+    const outboxJob = await JobModel.create({
+      name: "Outbox Orphan Job",
+      type: "data.process",
+      queue: "taskforge-default",
+      payload: { items: [1, 2] },
+      status: "QUEUED",
+      outboxStatus: "PENDING",
+      correlationId: `outbox-${Date.now()}`,
+      nextRunAt: staleDate,
+    });
+    await JobModel.collection.updateOne(
+      { _id: outboxJob._id },
+      { $set: { updatedAt: staleDate, createdAt: staleDate } },
+    );
+
+    const dispatched: string[] = [];
+    const count = await publishPendingOutboxJobsOnce(logger, async (job) => {
+      dispatched.push(job.id);
+    });
+
+    expect(count).toBe(1);
+    expect(dispatched).toEqual([outboxJob._id.toString()]);
+
+    const refreshed = await JobModel.findById(outboxJob._id);
+    expect(refreshed?.outboxStatus).toBe("PUBLISHED");
   });
 });

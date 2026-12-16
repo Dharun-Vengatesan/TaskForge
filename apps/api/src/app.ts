@@ -3,7 +3,7 @@ import cors from "cors";
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
 import { pinoHttp } from "pino-http";
 import { ZodError } from "zod";
-import { createLogger, resolveTraceContext, type ApiConfig, type Logger } from "@taskforge/config";
+import { createLogger, parseCorsOrigins, resolveTraceContext, type ApiConfig, type Logger } from "@taskforge/config";
 import { pingMongo } from "@taskforge/db";
 import {
   JOB_STATUSES,
@@ -53,6 +53,7 @@ export interface BuildAppOptions {
 export interface BuiltExpressApp {
   app: Express;
   dispatcher: JobDispatcher;
+  closeStreams: () => void;
 }
 
 /**
@@ -80,10 +81,17 @@ export function buildApp(options: BuildAppOptions): BuiltExpressApp {
 
   const app = express();
   app.disable("x-powered-by");
-  const metricsCounter = { httpRequestsTotal: 0 };
+  app.set("trust proxy", 1);
+  const metricsCounter = { httpRequestsTotal: 0, httpRequests5xx: 0 };
+  const activeStreams = new Set<Response>();
 
   app.use((req: Request, res: Response, next: NextFunction) => {
     metricsCounter.httpRequestsTotal += 1;
+    res.on("finish", () => {
+      if (res.statusCode >= 500) {
+        metricsCounter.httpRequests5xx += 1;
+      }
+    });
     const incoming = req.headers["x-request-id"];
     const requestId =
       typeof incoming === "string" && incoming.trim().length > 0 ? incoming.trim() : randomUUID();
@@ -105,10 +113,21 @@ export function buildApp(options: BuildAppOptions): BuiltExpressApp {
     }),
   );
 
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    if (req.secure) {
+      res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+    }
+    next();
+  });
+
   app.use(
     cors({
-      origin: options.config.CORS_ORIGIN,
+      origin: parseCorsOrigins(options.config.CORS_ORIGIN),
       methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+      allowedHeaders: ["Content-Type", "Authorization", "x-api-key", "x-request-id", "x-correlation-id", "traceparent", "last-event-id"],
     }),
   );
 
@@ -142,7 +161,12 @@ export function buildApp(options: BuildAppOptions): BuiltExpressApp {
     res.status(isReady ? 200 : 503).json(body);
   });
 
-  app.get("/api/v1/info", (_req, res) => {
+  const infoMiddleware =
+    options.config.NODE_ENV === "production"
+      ? [enforceIfAuthRequired(options.config, ["ADMIN", "DEVELOPER", "VIEWER"])]
+      : [];
+
+  app.get("/api/v1/info", ...infoMiddleware, (_req, res) => {
     res.json({
       name: "TaskForge API",
       version: "0.2.0",
@@ -157,12 +181,23 @@ export function buildApp(options: BuildAppOptions): BuiltExpressApp {
     });
   });
 
-  app.use("/metrics", createMetricsRouter(metricsCounter));
+  if (options.config.METRICS_PUBLIC) {
+    app.use("/metrics", createMetricsRouter(metricsCounter));
+  } else {
+    app.use(
+      "/metrics",
+      enforceIfAuthRequired(options.config, ["ADMIN", "DEVELOPER"]),
+      createMetricsRouter(metricsCounter),
+    );
+  }
   app.use("/api/v1", createAuthRouter(options.config));
 
   app.use(
     "/api/v1/jobs",
-    enforceIfAuthRequired(options.config, ["ADMIN", "DEVELOPER", "VIEWER"]),
+    (req, res, next) => {
+      const allowed = req.method === "GET" ? (["ADMIN", "DEVELOPER", "VIEWER"] as const) : (["ADMIN", "DEVELOPER"] as const);
+      return enforceIfAuthRequired(options.config, allowed)(req, res, next);
+    },
     createJobsRouter({
       dispatcher,
       queueDriver: options.config.QUEUE_DRIVER,
@@ -184,7 +219,10 @@ export function buildApp(options: BuildAppOptions): BuiltExpressApp {
   app.use(
     "/api/v1/events",
     enforceIfAuthRequired(options.config, ["ADMIN", "DEVELOPER", "VIEWER"]),
-    createEventsRouter(options.eventStreamOptions),
+    createEventsRouter({
+      ...options.eventStreamOptions,
+      activeStreams: options.eventStreamOptions?.activeStreams ?? activeStreams,
+    }),
   );
   app.use(
     "/api/v1/analytics",
@@ -262,5 +300,16 @@ export function buildApp(options: BuildAppOptions): BuiltExpressApp {
     return res.status(statusCode).json(body);
   });
 
-  return { app, dispatcher };
+  return {
+    app,
+    dispatcher,
+    closeStreams: () => {
+      for (const stream of activeStreams) {
+        if (!stream.writableEnded) {
+          stream.end();
+        }
+      }
+      activeStreams.clear();
+    },
+  };
 }

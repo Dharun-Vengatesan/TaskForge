@@ -3,11 +3,27 @@ import type { Logger } from "@taskforge/config";
 import { JobEventModel, JobModel, ScheduleModel } from "@taskforge/db";
 import { computeBackoffDelayMs, computeNextCronDate } from "@taskforge/shared";
 
+export interface QueuedJobNotification {
+  id: string;
+  queue: string;
+  priority: number;
+  maxAttempts: number;
+  backoffBaseMs?: number;
+  delayMs?: number;
+  dispatchAttempt?: number;
+}
+
+export type OnJobQueuedCallback = (job: QueuedJobNotification) => Promise<void>;
+
 /**
  * Recover RUNNING jobs whose worker lease expired (e.g. worker crash/restart).
  * Moves recoverable jobs to RETRYING or permanently FAILED if maxAttempts reached.
  */
-export async function recoverStaleJobsOnce(workerId: string, logger: Logger): Promise<number> {
+export async function recoverStaleJobsOnce(
+  workerId: string,
+  logger: Logger,
+  onJobQueued?: OnJobQueuedCallback,
+): Promise<number> {
   const now = new Date();
   let recovered = 0;
 
@@ -45,9 +61,23 @@ export async function recoverStaleJobsOnce(workerId: string, logger: Logger): Pr
           nextRunAt,
           lockedBy: null,
           lockedUntil: null,
+          outboxStatus: onJobQueued ? "PENDING" : "DIRECT",
           error: { message: "Worker lease expired before completion; recovered for retry" },
         },
       });
+
+      if (onJobQueued) {
+        await onJobQueued({
+          id: staleJob._id.toString(),
+          queue: staleJob.queue,
+          priority: staleJob.priority,
+          maxAttempts: staleJob.maxAttempts,
+          backoffBaseMs: staleJob.backoffBaseMs,
+          delayMs: backoffMs,
+          dispatchAttempt: staleJob.attemptCount,
+        });
+        await JobModel.findByIdAndUpdate(staleJob._id, { $set: { outboxStatus: "PUBLISHED" } });
+      }
 
       await JobEventModel.create({
         jobId: staleJob._id,
@@ -92,7 +122,11 @@ export async function recoverStaleJobsOnce(workerId: string, logger: Logger): Pr
  * Atomically claims due active repeatable schedules, spawns idempotent jobs,
  * and advances each schedule's nextRunAt timestamp.
  */
-export async function tickSchedulesOnce(workerId: string, logger: Logger): Promise<number> {
+export async function tickSchedulesOnce(
+  workerId: string,
+  logger: Logger,
+  onJobQueued?: OnJobQueuedCallback,
+): Promise<number> {
   const now = new Date();
   let triggered = 0;
 
@@ -137,7 +171,7 @@ export async function tickSchedulesOnce(workerId: string, logger: Logger): Promi
           correlationId,
           scheduledFor: due.nextRunAt,
           nextRunAt: now,
-          outboxStatus: "DIRECT",
+          outboxStatus: onJobQueued ? "PENDING" : "DIRECT",
         });
 
         await JobEventModel.create({
@@ -148,6 +182,20 @@ export async function tickSchedulesOnce(workerId: string, logger: Logger): Promi
           message: `Triggered by repeatable schedule "${due.name}"`,
           metadata: { scheduleId: due._id.toString(), timezone: due.timezone },
         });
+
+        if (onJobQueued) {
+          await onJobQueued({
+            id: job._id.toString(),
+            queue: job.queue,
+            priority: job.priority,
+            maxAttempts: job.maxAttempts,
+            backoffBaseMs: job.backoffBaseMs,
+            delayMs: 0,
+            dispatchAttempt: job.attemptCount,
+          });
+          job.outboxStatus = "PUBLISHED";
+          await job.save();
+        }
       }
 
       const nextRunAt = due.cronExpression
@@ -184,4 +232,48 @@ export async function tickSchedulesOnce(workerId: string, logger: Logger): Promi
   }
 
   return triggered;
+}
+
+/**
+ * Outbox relay for BullMQ mode: dispatches queued jobs stuck with outboxStatus=PENDING
+ * after an API/worker crash between MongoDB write and Redis push.
+ */
+export async function publishPendingOutboxJobsOnce(
+  logger: Logger,
+  onJobQueued: OnJobQueuedCallback,
+  limit = 50,
+): Promise<number> {
+  const graceThreshold = new Date(Date.now() - 2_000);
+  const pendingJobs = await JobModel.find({
+    status: { $in: ["QUEUED", "RETRYING"] },
+    outboxStatus: "PENDING",
+    updatedAt: { $lte: graceThreshold },
+  })
+    .sort({ createdAt: 1 })
+    .limit(limit);
+
+  let published = 0;
+  for (const job of pendingJobs) {
+    try {
+      const delayMs = Math.max(0, job.nextRunAt.getTime() - Date.now());
+      await onJobQueued({
+        id: job._id.toString(),
+        queue: job.queue,
+        priority: job.priority,
+        maxAttempts: job.maxAttempts,
+        backoffBaseMs: job.backoffBaseMs,
+        delayMs,
+        dispatchAttempt: job.attemptCount,
+      });
+      await JobModel.updateOne(
+        { _id: job._id, outboxStatus: "PENDING" },
+        { $set: { outboxStatus: "PUBLISHED" } },
+      );
+      published += 1;
+    } catch (err) {
+      logger.warn({ err, jobId: job._id.toString() }, "Outbox relay failed to dispatch job to Redis");
+    }
+  }
+
+  return published;
 }

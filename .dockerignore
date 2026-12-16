@@ -1,0 +1,27 @@
+# Git and editor metadata
+.git
+.gitignore
+.vscode
+.idea
+
+# Environment & secrets (never bake into images)
+.env
+.env.*
+!.env.example
+
+# Dependencies and build outputs
+node_modules
+**/node_modules
+dist
+**/dist
+coverage
+.turbo
+playwright-report
+test-results
+*.log
+
+# Non-container workspaces & docs
+apps/mobile
+docs
+infrastructure
+tests

@@ -13,7 +13,7 @@ async function start(): Promise<void> {
   await connectMongo(config.MONGODB_URI);
   logger.info("Connected to MongoDB");
 
-  const { app, dispatcher } = buildApp({ config, logger });
+  const { app, dispatcher, closeStreams } = buildApp({ config, logger });
 
   const server = app.listen(config.API_PORT, config.API_HOST, () => {
     logger.info(
@@ -34,10 +34,21 @@ async function start(): Promise<void> {
     shuttingDown = true;
     logger.info({ signal }, "Shutting down TaskForge API server");
 
+    const forceTimer = setTimeout(() => {
+      logger.error("API shutdown timed out; closing connections and exiting");
+      server.closeAllConnections?.();
+      process.exit(1);
+    }, 10_000);
+    forceTimer.unref();
+
+    closeStreams();
+    server.closeIdleConnections?.();
+
     server.close(async (closeErr) => {
       try {
         await dispatcher.close();
         await disconnectMongo();
+        clearTimeout(forceTimer);
         if (closeErr) {
           logger.error({ err: closeErr }, "HTTP server close error");
           process.exit(1);
@@ -45,6 +56,7 @@ async function start(): Promise<void> {
         logger.info("TaskForge API server closed cleanly");
         process.exit(0);
       } catch (err) {
+        clearTimeout(forceTimer);
         logger.error({ err }, "Error during TaskForge API shutdown");
         process.exit(1);
       }

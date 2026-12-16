@@ -1,0 +1,17 @@
+# Copy to terraform.tfvars (gitignored) and populate non-secret environment parameters.
+
+aws_region           = "us-east-1"
+environment          = "staging"
+frontend_bucket_name = "taskforge-staging-web-replace-with-unique-id"
+
+# Attach an ACM certificate ARN before provisioning staging public HTTPS endpoints
+acm_certificate_arn = "arn:aws:acm:us-east-1:123456789012:certificate/replace-me"
+
+enable_nat_gateway          = true
+enable_alb                  = true
+enable_redis                = true
+queue_driver                = "bullmq"
+api_desired_count           = 1
+worker_desired_count        = 1
+create_github_oidc_provider = false
+alarm_email                 = ""

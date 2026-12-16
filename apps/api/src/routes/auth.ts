@@ -27,6 +27,17 @@ export function createAuthRouter(config: ApiConfig): Router {
       const input = registerUserSchema.parse(req.body);
       const authReq = req as AuthenticatedRequest;
 
+      if (!config.ALLOW_PUBLIC_REGISTRATION && authReq.auth?.role !== "ADMIN") {
+        const userCount = await UserModel.countDocuments();
+        if (userCount > 0) {
+          throw new HttpError(
+            403,
+            "REGISTRATION_DISABLED",
+            "Public self-registration is disabled; contact an administrator",
+          );
+        }
+      }
+
       const existing = await UserModel.findOne({ email: input.email.toLowerCase() });
       if (existing) {
         throw new HttpError(409, "EMAIL_EXISTS", "An account with this email already exists");

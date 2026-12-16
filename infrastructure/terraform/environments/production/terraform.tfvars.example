@@ -1,0 +1,15 @@
+# Copy to terraform.tfvars (gitignored) and set non-secret production parameters.
+# Populate Secrets Manager values (mongodb-uri, jwt-secret, api-key-pepper) out-of-band before ECS rollout.
+
+aws_region           = "us-east-1"
+environment          = "production"
+frontend_bucket_name = "taskforge-production-web-replace-with-unique-id"
+acm_certificate_arn  = "arn:aws:acm:us-east-1:123456789012:certificate/replace-with-real-cert"
+
+enable_redis             = true
+redis_node_type          = "cache.t4g.small"
+redis_num_cache_clusters = 2
+queue_driver             = "bullmq"
+api_desired_count        = 2
+worker_desired_count     = 2
+alarm_email              = "alerts@example.com"

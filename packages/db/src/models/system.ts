@@ -121,7 +121,11 @@ const jobEventSchema = new Schema<JobEventDocument>(
   { timestamps: { createdAt: true, updatedAt: false } },
 );
 
+export const JOB_EVENT_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
+export const AUDIT_LOG_TTL_SECONDS = 90 * 24 * 60 * 60; // 90 days
+
 jobEventSchema.index({ createdAt: -1 });
+jobEventSchema.index({ createdAt: 1 }, { expireAfterSeconds: JOB_EVENT_TTL_SECONDS });
 
 export const JobEventModel: Model<JobEventDocument> =
   (models["JobEvent"] as Model<JobEventDocument> | undefined) ??
@@ -153,6 +157,7 @@ const auditLogSchema = new Schema<AuditLogDocument>(
 );
 
 auditLogSchema.index({ createdAt: -1 });
+auditLogSchema.index({ createdAt: 1 }, { expireAfterSeconds: AUDIT_LOG_TTL_SECONDS });
 
 export const AuditLogModel: Model<AuditLogDocument> =
   (models["AuditLog"] as Model<AuditLogDocument> | undefined) ??

@@ -60,6 +60,11 @@ export function normalizeApiUrl(raw: string): string {
 }
 
 export function getDefaultApiBaseUrl(platformOs: string): string {
+  const configured =
+    typeof process !== "undefined" ? process.env["EXPO_PUBLIC_API_URL"] : undefined;
+  if (configured && configured.trim().length > 0) {
+    return normalizeApiUrl(configured);
+  }
   if (platformOs === "android") {
     return "http://10.0.2.2:3001";
   }

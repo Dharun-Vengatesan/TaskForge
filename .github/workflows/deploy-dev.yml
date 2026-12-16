@@ -1,0 +1,45 @@
+name: Deploy TaskForge (Dev)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: Immutable Docker image tag (defaults to commit SHA)
+        required: false
+        type: string
+      deploy_api:
+        description: Deploy API service to ECS
+        required: false
+        default: true
+        type: boolean
+      deploy_worker:
+        description: Deploy Worker service to ECS
+        required: false
+        default: true
+        type: boolean
+      deploy_web:
+        description: Deploy Web dashboard to S3 & CloudFront
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: deploy-dev-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    if: github.event_name == 'workflow_dispatch' || vars.ENABLE_AUTO_DEPLOY_DEV == 'true'
+    uses: ./.github/workflows/_deploy-environment.yml
+    with:
+      environment: dev
+      image_tag: ${{ inputs.image_tag || github.sha }}
+      deploy_api: ${{ inputs.deploy_api != false }}
+      deploy_worker: ${{ inputs.deploy_worker != false }}
+      deploy_web: ${{ inputs.deploy_web != false }}

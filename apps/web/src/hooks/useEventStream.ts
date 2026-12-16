@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { getApiBaseUrl, type JobEventItem } from "../lib/api";
+import { getApiBaseUrl, getAuthToken, type JobEventItem } from "../lib/api";
 
 export type SseConnectionState = "connecting" | "connected" | "reconnecting" | "disconnected";
 
@@ -12,41 +12,29 @@ export function useEventStream() {
   const lastEventIdRef = useRef<string | null>(null);
 
   useEffect(() => {
-    let source: EventSource | null = null;
+    let abortController: AbortController | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let disposed = false;
 
-    const connect = () => {
-      if (disposed) {
+    const handleSseEvent = (eventType: string, dataRaw: string, frameId: string | null) => {
+      if (disposed || !dataRaw) return;
+
+      if (eventType === "connected") {
+        setConnectionState("connected");
         return;
       }
-      const cursorParam = lastEventIdRef.current
-        ? `?lastEventId=${encodeURIComponent(lastEventIdRef.current)}`
-        : "";
-      source = new EventSource(`${getApiBaseUrl()}/api/v1/events${cursorParam}`);
 
-      source.addEventListener("connected", () => {
-        if (!disposed) {
-          setConnectionState("connected");
-        }
-      });
+      if (eventType === "heartbeat") {
+        const parsed = JSON.parse(dataRaw) as { timestamp?: string };
+        setLastHeartbeatAt(parsed.timestamp ?? new Date().toISOString());
+        setConnectionState("connected");
+        return;
+      }
 
-      source.addEventListener("heartbeat", (ev) => {
-        if (!disposed) {
-          const parsed = JSON.parse((ev as MessageEvent).data) as { timestamp?: string };
-          setLastHeartbeatAt(parsed.timestamp ?? new Date().toISOString());
-          setConnectionState("connected");
-        }
-      });
-
-      source.addEventListener("job_event", (ev) => {
-        if (disposed) {
-          return;
-        }
-        const msg = ev as MessageEvent<string>;
-        const eventData = JSON.parse(msg.data) as JobEventItem;
-        if (msg.lastEventId) {
-          lastEventIdRef.current = msg.lastEventId;
+      if (eventType === "job_event") {
+        const eventData = JSON.parse(dataRaw) as JobEventItem;
+        if (frameId) {
+          lastEventIdRef.current = frameId;
         } else if (eventData.id) {
           lastEventIdRef.current = eventData.id;
         }
@@ -68,31 +56,105 @@ export function useEventStream() {
         void queryClient.invalidateQueries({ queryKey: ["workflows"] });
         void queryClient.invalidateQueries({ queryKey: ["workflow-detail"] });
         void queryClient.invalidateQueries({ queryKey: ["workflow-execution"] });
-      });
-
-      source.onerror = () => {
-        if (disposed) {
-          return;
-        }
-        setConnectionState("reconnecting");
-        source?.close();
-        if (reconnectTimer) {
-          clearTimeout(reconnectTimer);
-        }
-        reconnectTimer = setTimeout(() => {
-          connect();
-        }, 3000);
-      };
+      }
     };
 
-    connect();
+    const scheduleReconnect = () => {
+      if (disposed) return;
+      setConnectionState("reconnecting");
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(() => {
+        void connect();
+      }, 3000);
+    };
+
+    const connect = async () => {
+      if (disposed) return;
+      abortController?.abort();
+      const controller = new AbortController();
+      abortController = controller;
+
+      const cursorParam = lastEventIdRef.current
+        ? `?lastEventId=${encodeURIComponent(lastEventIdRef.current)}`
+        : "";
+      const token = getAuthToken();
+
+      try {
+        const response = await fetch(`${getApiBaseUrl()}/api/v1/events${cursorParam}`, {
+          method: "GET",
+          headers: {
+            Accept: "text/event-stream",
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            ...(lastEventIdRef.current ? { "Last-Event-ID": lastEventIdRef.current } : {}),
+          },
+          signal: controller.signal,
+        });
+
+        if (!response.ok || !response.body) {
+          scheduleReconnect();
+          return;
+        }
+
+        setConnectionState("connected");
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+
+        while (!disposed && !controller.signal.aborted) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+
+          let sepIdx = buffer.indexOf("\n\n");
+          while (sepIdx !== -1) {
+            const rawFrame = buffer.slice(0, sepIdx);
+            buffer = buffer.slice(sepIdx + 2);
+
+            let eventType = "message";
+            let frameId: string | null = null;
+            const dataLines: string[] = [];
+
+            for (const line of rawFrame.split("\n")) {
+              if (!line || line.startsWith(":")) continue;
+              if (line.startsWith("event:")) eventType = line.slice(6).trim();
+              else if (line.startsWith("id:")) frameId = line.slice(3).trim();
+              else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+            }
+
+            if (dataLines.length > 0) {
+              handleSseEvent(eventType, dataLines.join("\n"), frameId);
+            }
+
+            sepIdx = buffer.indexOf("\n\n");
+          }
+        }
+
+        if (!disposed && !controller.signal.aborted) {
+          scheduleReconnect();
+        }
+      } catch {
+        if (!disposed && !controller.signal.aborted) {
+          scheduleReconnect();
+        }
+      }
+    };
+
+    const handleAuthChanged = () => {
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      setConnectionState("connecting");
+      void connect();
+    };
+
+    window.addEventListener("taskforge-auth-changed", handleAuthChanged);
+    void connect();
 
     return () => {
       disposed = true;
+      window.removeEventListener("taskforge-auth-changed", handleAuthChanged);
       if (reconnectTimer) {
         clearTimeout(reconnectTimer);
       }
-      source?.close();
+      abortController?.abort();
       setConnectionState("disconnected");
     };
   }, [queryClient]);

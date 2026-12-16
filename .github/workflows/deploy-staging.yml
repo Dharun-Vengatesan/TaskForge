@@ -1,0 +1,45 @@
+name: Deploy TaskForge (Staging)
+
+on:
+  push:
+    tags:
+      - "v*-rc.*"
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: Immutable Docker image tag (defaults to tag name or commit SHA)
+        required: false
+        type: string
+      deploy_api:
+        description: Deploy API service to ECS
+        required: false
+        default: true
+        type: boolean
+      deploy_worker:
+        description: Deploy Worker service to ECS
+        required: false
+        default: true
+        type: boolean
+      deploy_web:
+        description: Deploy Web dashboard to S3 & CloudFront
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    uses: ./.github/workflows/_deploy-environment.yml
+    with:
+      environment: staging
+      image_tag: ${{ inputs.image_tag || github.sha }}
+      deploy_api: ${{ inputs.deploy_api != false }}
+      deploy_worker: ${{ inputs.deploy_worker != false }}
+      deploy_web: ${{ inputs.deploy_web != false }}
