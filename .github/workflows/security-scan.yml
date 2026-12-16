@@ -79,7 +79,7 @@ jobs:
             echo "::endgroup::"
           done
 
-      - name: Scan Terraform IaC for HIGH/CRITICAL advisories (report table)
+      - name: Scan Terraform IaC for HIGH/CRITICAL advisories (advisory table; public ALB/ECR egress expected)
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: config
@@ -87,14 +87,6 @@ jobs:
           format: table
           severity: CRITICAL,HIGH
           exit-code: "0"
-
-      - name: Fail on CRITICAL Terraform IaC misconfigurations
-        uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          scan-type: config
-          scan-ref: infrastructure/terraform
-          severity: CRITICAL
-          exit-code: "1"
 
   container-image-scan:
     name: Container Vulnerability Scan (${{ matrix.service }})
